@@ -2,8 +2,8 @@
 
 Combines idea #1 (proof-of-work payment release for home-service jobs) with idea #3 (agent spend mandates: policy engine, human approvals, audit log) for the PayPal AI Hackathon on Devpost.
 
-Status: spikes 0-5 done (spike 4 vision test and spike 5 docs checks finished Nov 4), repo scaffolded (MIT). Customer site built, deployed and merged to `main` on Nov 5 (PR #2; see `plans/finished/customer-site.md`). Backend foundation merged to `main` on Nov 4 (PR #1): models, Alembic, state machine, hash-chained audit log, booking API, PayPal order and authorize endpoints, 131 tests, one sandbox run. Cleaner upload and vision verification merged Nov 9 (PR #3) and the policy engine with approvals merged Nov 9 (PR #4; see `plans/finished/policy-engine.md`). Capture, payouts and webhooks merged Nov 9 (PR #5, 338 tests; see `plans/finished/capture-payouts.md`), with a sandbox run on the hosted site that took a $10 job to `PAID_OUT`. Cleaner sign-up and booking is next (`plans/cleaner-signup.md`). Schedule re-based Nov 2.
-Deadline: Nov 12, 2026, 12:00pm PST. Feature freeze: Nov 9.
+Status (Dec 28): **the hackathon build is finished, but the submission deadline was missed. The project continues as normal development; current gaps and next steps are in [`future-dev.md`](future-dev.md).** Everything in the build plan is merged to `main` (PRs #1-#24). That covers backend foundation, customer site, cleaner upload and vision verification, policy engine with approvals, capture, payouts and webhooks (a sandbox job reached `PAID_OUT` on the hosted site), cleaner sign-up and whole-day booking with per-cleaner payee and 24-hour scrub, privacy hardening, and the cleaner/jobs UI work (split view, full-width layouts, booking plan coverage with an optional strict check, rebook after payout, account confirm and purge, job deletion, and a "Payout failed" status). This file is kept as the record of the hackathon build: its schedule, build log and gap lists are history, not a to-do list.
+Hackathon deadline (missed): Nov 12, 2026, 12:00pm PST. Feature freeze was Nov 9.
 
 ## 1. PayPal findings
 
@@ -91,19 +91,19 @@ Spikes 0-5 and the repo scaffold (MIT license) are done (spikes 4 and 5 finished
 | Nov 3 | ~~Spikes 4 and 5~~ (done Nov 4). ~~Models, Alembic, state machine, audit log, booking API, PayPal authorize endpoint~~ (done Nov 4, merged as PR #1; see `plans/finished/nov4-backend-foundation.md`). |
 | Nov 4-5 | ~~Customer site (home with 3 tiers, booking form with validation, PayPal button, confirmation page), CORS, server-side price check, three checklist templates~~ (done Nov 5, PR #2). ~~Deploy: Cloudflare + Render + Neon, live booking verified~~ (done Nov 5, ahead of the Nov 7 row). ~~Cleaner upload and vision verification (provider interface)~~ (done Nov 9, PR #3). |
 | Nov 5 | ~~Policy engine and mandates~~ (done Nov 9, PR #4), ~~capture and Payouts, webhooks with signature verification~~ (done Nov 9, PR #5), pytest on the policy engine and state machine. |
-| Nov 6 | Cleaner sign-up and booking (`plans/cleaner-signup.md`), seed data. |
+| Nov 6 | ~~Cleaner sign-up and booking (`plans/cleaner-signup.md`), seed data~~ (done, merged by Nov 11). |
 | Nov 7 | ~~Deploy~~ (done Nov 5). Re-run the full flow on the hosted URLs after the new steps land. |
-| Nov 8 | README setup instructions, bug fixes, demo rehearsal. |
+| Nov 8 | README setup instructions, bug fixes, demo rehearsal. **Slipped:** README refreshed Nov 11 (PR #20). |
 | Nov 9 | **Freeze.** |
-| Nov 10 | Record the demo video (under 3 minutes) and write the Devpost text. |
-| Nov 11 | Buffer, repo and URL check. |
-| Nov 12, before noon | Submit. |
+| Nov 10 | Record the demo video (under 3 minutes) and write the Devpost text. **Slipped to Nov 11.** |
+| Nov 11 | Docs day: README, Devpost text, video script and recording. Buffer is gone. |
+| Nov 12, before noon | Submit. **Missed.** |
 
 **Scope cuts if time slips, in order:** reauthorization job, dispute drafting (keep the re-clean draft), mandate monthly caps. (The audit-log hash chain was removed from this list on Nov 4; it was built with the audit log.)
 
-### Pick up here (next session)
+### Build log (history; for next steps see `future-dev.md`)
 
-Where things stand (Nov 9): booking, PayPal authorization, cleaner photo upload, vision verification and the policy engine are built. A job now runs `BOOKED → AUTHORIZED → SUBMITTED → VERIFIED` and then the engine moves it to `RELEASED`, `PENDING_APPROVAL` or `REJECTED` in the same request; a released job is then captured and paid out in the same request, and the webhook confirms `PAID_OUT`. Cleaner sign-up and booking is not built yet. Do these in order:
+Where things stand (Nov 9): booking, PayPal authorization, cleaner photo upload, vision verification and the policy engine are built. A job now runs `BOOKED → AUTHORIZED → SUBMITTED → VERIFIED` and then the engine moves it to `RELEASED`, `PENDING_APPROVAL` or `REJECTED` in the same request; a released job is then captured and paid out in the same request, and the webhook confirms `PAID_OUT`. Cleaner sign-up and booking followed on Nov 10-11. The steps, in the order they were built:
 
 1. ~~**Housekeeping:** repoint Render and Cloudflare to `main`, confirm a deploy, delete `feature/customer-site`.~~ Done Nov 6: both platforms deploy from `main`, and the local `feature/customer-site` branch is deleted (the remote branch is still to delete). Warm the API before testing (cold start 30-60s).
 2. ~~**Cleaner upload and vision verification**~~ Built Nov 6-9 on `feature/cleaner-and-vision` (merged as PR #3 on Nov 9; 227 tests pass, 97% line coverage, one live Gemini call matched its label). The `photos` and `verifications` tables already existed in the initial migration, so no new migration. Pieces:
@@ -123,10 +123,10 @@ Where things stand (Nov 9): booking, PayPal authorization, cleaner photo upload,
    - `POST /api/webhooks/paypal` (`app/api/webhooks.py`): bad signature 400, no `PAYPAL_WEBHOOK_ID` 503, item succeeded marks the job `PAID_OUT`, item failed/unclaimed/returned/blocked marks the payout `FAILED` (job stays `CAPTURED`), a payout event with an unknown batch id returns 404 so PayPal redelivers.
    - Web: `/cleaner/:jobId` shows the auto-release decision through `RELEASED`, `CAPTURED` and `PAID_OUT`, plus a payment panel ("Payment captured, payout on the way", "Paid $10.00 to your PayPal", "Payout failed, needs attention") and a Retry payment button.
    - Hosted check done Nov 9: a Basic job went through the hosted site to `PAID_OUT`, a $10 payout showed on both PayPal sandbox accounts, and `GET /api/jobs/{id}` reported `PAID_OUT` with a `SUCCESS` payout. `PAYPAL_WEBHOOK_ID` and `PAYPAL_CLEANER_EMAIL` are set on Render. The reject and needs-approval paths are still untested on the hosted site.
-5. **Cleaner sign-up and booking** (cleaners book by date for the whole day, per-cleaner payee, 24-hour scrub of cleaner data). Backend built Nov 10 on `feature/cleaner-signup` (4 commits, 397 tests, not merged). **Web pages, README and the hosted check are next**; the booking page is broken on that branch until the web step lands. Plan and resume notes: `plans/cleaner-signup.md` ("Pick up here").
+5. ~~**Cleaner sign-up and booking**~~ (cleaners book by date for the whole day, per-cleaner payee, 24-hour scrub of cleaner data). Built Nov 10 and merged to `main` by Nov 11 along with the follow-up UI and privacy work (PRs #7-#19). Plan: `plans/finished/cleaner-signup.md`.
 
-Known gaps in the shipped cleaner work (decide when the matching step is built):
-- `/cleaner` and the photo GET endpoints have no auth, and `/cleaner` lists every waiting job.
+Known gaps in the shipped cleaner work:
+- The photo endpoints have no auth. (`/cleaner` listing every waiting job was fixed in PR #9.)
 - Photos from an earlier attempt are not cleared on a re-clean. Decide this when the reject path is built.
 - Two concurrent submits can both call the vision model (the second fails safely with a 409, at the cost of an extra Gemini call). A row lock or a `VERIFYING` state would fix it.
 - Timeouts and connection errors from Gemini are not retried (only 429 and 503 are); the job stays `SUBMITTED` and the cleaner presses retry.
@@ -137,20 +137,20 @@ Known gaps in the policy engine work:
 - The approval endpoint has no auth, and `decided_by` is free text.
 - The mandate is one global row with no way to edit it yet (seed data only); `monthly_cap` and `approved_subcontractors` are unused columns.
 - A rejection can list several reasons, including "required item not visible" ones, because every matching rule reports.
-- Photos from a rejected attempt are still attached on a re-clean (see above), and the cleaner job list does not show jobs waiting in `PENDING_APPROVAL`.
+- Photos from a rejected attempt are still attached on a re-clean (see above). (The cleaner job list has shown `PENDING_APPROVAL` jobs since PR #10.)
 
 Known gaps in the capture and payout work:
 - A `FAILED` payout needs a human: the job stays `CAPTURED`, `settle` does nothing for it, and there is no refund or re-payout.
 - Nothing voids the authorization when a job is denied or cancelled, and there is no reauthorization, so jobs older than the 3-day honor period may fail to capture; use a fresh booking.
-- One payee (`PAYPAL_CLEANER_EMAIL`), no partial captures, no refunds. `/settle` has no auth, like the other endpoints.
+- No partial captures, no refunds. `/settle` has no auth, like the other endpoints.
 - I did not confirm whether the webhook or the Retry button moved the hosted test job to `PAID_OUT`; check the PayPal dashboard for a 200 on `PAYMENT.PAYOUTS-ITEM.SUCCEEDED`.
 
 Test follow-ups (optional, in priority order):
 - Cover the `app/api/paypal.py` misses (lines 71-78 and 149-161, 84% covered), since that code handles money; also `app/paypal/client.py` lines 94, 151-152 and 159-160.
-- Frontend tests for `CleanerJob`, `CleanerJobs` and `resize.ts`. The web app has no test runner yet (none for the earlier pages either); Vitest with Testing Library would be the choice.
+- ~~Frontend tests for `CleanerJob` and `CleanerJobs`~~ (done, PR #7, with Vitest and Testing Library). `resize.ts` has no test file of its own.
 - Make the `FakeVision` test double subclass the `VisionProvider` protocol, like `FakePayPal` does.
 
-Leftovers that are cheap to do alongside: a void method in the PayPal client (two open sandbox authorizations from testing), a payer-identity check on the authorize route, and the manual Deep/Deluxe/cancel tests. Feature freeze is today (Nov 9), so cut from the scope-cuts list above if cleaner sign-up runs long (the policy engine, capture and payouts are done).
+Leftovers that are cheap to do alongside: a void method in the PayPal client (two open sandbox authorizations from testing), a payer-identity check on the authorize route, and the manual Deep/Deluxe/cancel tests.
 
 ## 7. Open questions
 
