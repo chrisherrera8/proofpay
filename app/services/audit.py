@@ -10,14 +10,12 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.models import AuditLog
+from app.repositories import audit as audit_repo
 
 GENESIS_HASH = "0" * 64
-# Arbitrary constant key for pg_advisory_xact_lock; serializes writers so the chain stays linear.
-_CHAIN_LOCK_KEY = 7_265_001
 
 
 def _canonical(data: dict[str, Any]) -> str:
@@ -59,9 +57,8 @@ def append_audit(
     payload: dict | None = None,
 ) -> AuditLog:
     """Add a row to the audit log inside the caller's transaction (does not commit)."""
-    # Held until the transaction ends, so the next writer sees this row as the latest.
-    db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _CHAIN_LOCK_KEY})
-    prev_hash = db.scalar(select(AuditLog.hash).order_by(AuditLog.id.desc()).limit(1)) or GENESIS_HASH
+    audit_repo.lock_chain(db)
+    prev_hash = audit_repo.latest_hash(db) or GENESIS_HASH
 
     # Round-trip through JSON so what we hash is exactly what JSONB stores (Decimals, UUIDs, ...).
     clean_payload = json.loads(_canonical(payload or {}))
@@ -79,15 +76,14 @@ def append_audit(
             prev_hash, job_id, actor, event, from_status, to_status, clean_payload, created_at
         ),
     )
-    db.add(row)
-    db.flush()
+    audit_repo.add(db, row)
     return row
 
 
 def verify_chain(db: Session) -> int | None:
     """Return None if the whole chain is intact, else the id of the first bad row."""
     prev_hash = GENESIS_HASH
-    for row in db.scalars(select(AuditLog).order_by(AuditLog.id)):
+    for row in audit_repo.iter_chain(db):
         expected = compute_hash(
             prev_hash, row.job_id, row.actor, row.event, row.from_status, row.to_status,
             row.payload, row.created_at,

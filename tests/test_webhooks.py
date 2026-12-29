@@ -5,13 +5,13 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.audit import verify_chain
+from app.services.audit import verify_chain
 from app.config import get_settings
 from app.db import get_db
 from app.main import app
 from app.models import AuditLog, Payment, Payout
 from app.paypal.client import get_paypal_client
-from app.settlement import settle
+from app.services.settlement import settle
 from tests.fakes import FakePayPal
 
 URL = "/api/webhooks/paypal"

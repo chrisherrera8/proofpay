@@ -57,13 +57,13 @@ BOOKED -> AUTHORIZED -> SUBMITTED -> VERIFIED -+-> RELEASED -> CAPTURED -> PAID_
   item, whether it is visible and whether it passes, plus an overall score. It sits behind a small
   provider interface, so changing the model is one config change (`GEMINI_MODEL`).
 - **The model never decides.** Pass/fail and what happens to the money are decided in code
-  (`app/policy.py`), a pure function with its own tests.
+  (`app/services/policy.py`), a pure function with its own tests.
 - **Strict check** (optional, chosen at booking): a checklist item that isn't visible in the after
   photos fails instead of being skipped.
 
 ## Policy engine
 
-`evaluate()` (`app/policy.py`) applies seven rules in order and returns `auto_release`,
+`evaluate()` (`app/services/policy.py`) applies seven rules in order and returns `auto_release`,
 `needs_approval` or `reject`, with every matching reason attached. Reject: nothing visible, a
 required item failed, or the score is under the minimum. Needs approval: a required item not
 visible, any other item failed, or the amount is above the auto-release ceiling. The mandate (minimum score, auto-release ceiling,
@@ -83,7 +83,11 @@ This is a hackathon demo, not a product.
 
 ## Layout
 
-- `app/` FastAPI service (API, state machine, policy engine, webhooks)
+- `app/` FastAPI service, in layers; each one only calls the ones below it:
+  - `api/` controllers: validate the request, call one service, return the result. `api/errors.py` maps service errors to status codes
+  - `services/` business logic (booking, payments, verification, policy engine, state machine, settlement, audit log). Services decide when to commit
+  - `repositories/` the only place that builds database queries; never commits
+  - `models/` tables, `schemas.py` request and response shapes, `paypal/` and `vision/` clients for outside services
 - `web/` Vite app: `/` (cleaning site with 3 tiers), `/book`, `/cleaner`
 - `spikes/` throwaway PayPal/MCP experiments
 

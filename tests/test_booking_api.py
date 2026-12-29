@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.audit import verify_chain
+from app.services.audit import verify_chain
 from app.db import get_db
 from app.main import app
 from app.models import AuditLog, Cleaner, Job

@@ -5,9 +5,9 @@ import secrets
 from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 
-from app.cleaners import purge_expired
 from app.config import get_settings
 from app.db import get_db
+from app.services.cleaners import purge_expired
 
 router = APIRouter(prefix="/api/maintenance", tags=["maintenance"])
 

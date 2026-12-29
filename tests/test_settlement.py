@@ -3,12 +3,12 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select, update
 
-from app.audit import verify_chain
+from app.services.audit import verify_chain
 from app.config import get_settings
 from app.models import AuditLog, Job, Payment, Payout
 from app.paypal.client import PayPalError
-from app.settlement import mark_paid, settle
-from app.state_machine import InvalidTransition
+from app.services.settlement import mark_paid, settle
+from app.services.state_machine import InvalidTransition
 from tests.fakes import FakePayPal
 
 CLEANER = "cleaner@example.com"
@@ -162,7 +162,7 @@ def test_stale_capture_with_unexpected_status_is_not_swallowed(db, job_with_paym
     def bad_transition(*args, **kwargs):
         raise InvalidTransition("RELEASED", "CAPTURED")
 
-    monkeypatch.setattr("app.settlement.transition", bad_transition)
+    monkeypatch.setattr("app.services.settlement.transition", bad_transition)
     with pytest.raises(InvalidTransition):
         settle(db, job, paypal)
     db.refresh(job)
@@ -174,7 +174,7 @@ def test_db_failure_after_capture_logs_rolls_back_and_retry_recaptures(
         db, job_with_payment, paypal, monkeypatch, caplog):
     """The customer was charged but recording it failed. Everything the transition wrote must be rolled
     back, the capture id logged for recovery, and the error raised. A retry captures again."""
-    import app.settlement as settlement
+    import app.services.settlement as settlement
 
     job = job_with_payment()
     real_transition = settlement.transition
@@ -188,7 +188,7 @@ def test_db_failure_after_capture_logs_rolls_back_and_retry_recaptures(
         return result
 
     monkeypatch.setattr(settlement, "transition", transition_then_fail)
-    with caplog.at_level("ERROR", logger="app.settlement"):
+    with caplog.at_level("ERROR", logger="app.services.settlement"):
         with pytest.raises(RuntimeError, match="db down"):
             settle(db, job, paypal)
 
@@ -310,7 +310,7 @@ def test_payout_created_audit_row_records_payee_kind_and_amount_but_no_email(db,
 def test_payout_db_write_failure_logs_batch_id_and_rolls_back(db, job_with_payment, paypal, monkeypatch, caplog):
     """PayPal accepted the payout but recording it failed: the batch id must be logged for recovery,
     nothing half-written may remain, and the error must propagate."""
-    import app.settlement as settlement
+    import app.services.settlement as settlement
 
     job = job_with_payment()
     real_append_audit = settlement.append_audit
@@ -321,11 +321,11 @@ def test_payout_db_write_failure_logs_batch_id_and_rolls_back(db, job_with_payme
         return real_append_audit(db, **kwargs)
 
     monkeypatch.setattr(settlement, "append_audit", failing_append_audit)
-    with caplog.at_level("ERROR", logger="app.settlement"):
+    with caplog.at_level("ERROR", logger="app.services.settlement"):
         with pytest.raises(RuntimeError, match="db down"):
             settle(db, job, paypal)
 
-    assert any(r.name == "app.settlement" and r.levelname == "ERROR" and "BATCH1" in r.getMessage()
+    assert any(r.name == "app.services.settlement" and r.levelname == "ERROR" and "BATCH1" in r.getMessage()
                for r in caplog.records)
     assert len(paypal.payout_calls) == 1
     db.refresh(job)
@@ -394,7 +394,7 @@ def test_settling_a_job_whose_payout_failed_does_nothing(db, job_with_payment, p
     db.add(Payout(job_id=job.id, batch_id="B9", amount=job.amount, status="FAILED"))
     db.commit()
 
-    with caplog.at_level("WARNING", logger="app.settlement"):
+    with caplog.at_level("WARNING", logger="app.services.settlement"):
         settle(db, job, paypal)
 
     assert paypal.capture_calls == paypal.payout_calls == paypal.batch_calls == []

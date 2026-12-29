@@ -1,7 +1,7 @@
 from decimal import Decimal as D
 
 from app.models import Mandate
-from app.policy import DEFAULT_RULES, MandateRules, evaluate, get_mandate
+from app.services.policy import DEFAULT_RULES, MandateRules, evaluate, get_mandate
 
 
 def item(label, visible=True, passed=True):
@@ -175,10 +175,10 @@ def test_as_dict_is_json_friendly():
 import pytest  # noqa: E402
 from sqlalchemy import select  # noqa: E402
 
-from app.audit import verify_chain  # noqa: E402
+from app.services.audit import verify_chain  # noqa: E402
 from app.models import Approval, AuditLog, Verification  # noqa: E402
-from app.policy import decide  # noqa: E402
-from app.state_machine import InvalidTransition  # noqa: E402
+from app.services.policy import decide  # noqa: E402
+from app.services.state_machine import InvalidTransition  # noqa: E402
 
 
 def verified_job(make_job, db, items=ALL_OK, score="1.00", amount=None):

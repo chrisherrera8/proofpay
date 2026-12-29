@@ -7,7 +7,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
-from app.cleaners import ensure_default_cleaner, touch_cleaner
+from app.repositories.cleaners import touch as touch_cleaner
+from app.services.cleaners import ensure_default_cleaner
 from app.config import get_settings
 from app.db import engine, get_db
 from app.main import app

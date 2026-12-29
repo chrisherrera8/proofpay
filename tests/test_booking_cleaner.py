@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 
-from app.audit import verify_chain
+from app.services.audit import verify_chain
 from app.config import get_settings
 from app.db import SessionLocal, engine, get_db
 from app.main import app

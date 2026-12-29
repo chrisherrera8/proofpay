@@ -4,11 +4,11 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import select
 
-from app.audit import verify_chain
+from app.services.audit import verify_chain
 from app.config import get_settings
 from app.models import AuditLog, Cleaner, Payment
 from app.paypal.client import PayPalError
-from app.settlement import settle
+from app.services.settlement import settle
 from tests.fakes import FakePayPal
 
 DEFAULT = "default@example.com"

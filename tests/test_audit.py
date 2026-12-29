@@ -2,7 +2,7 @@ import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
-from app.audit import GENESIS_HASH, append_audit, verify_chain
+from app.services.audit import GENESIS_HASH, append_audit, verify_chain
 from app.models import AuditLog
 
 

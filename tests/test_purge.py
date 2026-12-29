@@ -5,9 +5,9 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 
-import app.cleaners as cleaners_mod
-from app.audit import append_audit, verify_chain
-from app.cleaners import purge_expired, purge_if_due
+import app.services.cleaners as cleaners_mod
+from app.services.audit import append_audit, verify_chain
+from app.services.cleaners import purge_expired, purge_if_due
 from app.config import get_settings
 from app.db import get_db
 from app.main import app
