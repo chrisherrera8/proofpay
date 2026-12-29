@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy import select
 
 from app.models import AuditLog, JobStatus
-from app.state_machine import TRANSITIONS, InvalidTransition, transition
+from app.services.state_machine import TRANSITIONS, InvalidTransition, transition
 
 ALLOWED = [(a, b) for a, targets in TRANSITIONS.items() for b in targets]
 FORBIDDEN = [

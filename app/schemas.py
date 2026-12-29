@@ -104,6 +104,14 @@ class ApprovalDecisionIn(BaseModel):
     reason: str | None = Field(default=None, max_length=1000)
 
 
+class OrderOut(BaseModel):
+    order_id: str
+
+
+class AuthorizeIn(BaseModel):
+    order_id: str
+
+
 class PhotoOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

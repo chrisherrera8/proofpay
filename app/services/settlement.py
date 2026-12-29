@@ -6,29 +6,48 @@ calls carry deterministic ids, so a retry can't charge or pay twice. PayPal is c
 lock; transition() locks the job only for the write.
 """
 import logging
+import uuid
 
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.audit import append_audit
-from app.cleaners import resolve_payee, touch_cleaner
-from app.models import AuditLog, Job, JobStatus, Payment, Payout
+from app.config import get_settings
+from app.models import Job, JobStatus, Payout
 from app.paypal.client import PayPalClient, PayPalError
-from app.state_machine import InvalidTransition, transition
+from app.repositories import audit as audit_repo
+from app.repositories import cleaners as cleaner_repo
+from app.repositories import jobs as job_repo
+from app.repositories import payments as payment_repo
+from app.services.audit import append_audit
+from app.services.errors import Conflict
+from app.services.jobs import get_job_for_cleaner_action
+from app.services.payout_status import PAYOUT_FAILED, PAYOUT_PENDING, PAYOUT_SUCCESS
+from app.services.state_machine import InvalidTransition, transition
 
 log = logging.getLogger(__name__)
 
 PAYMENT_CAPTURED = "CAPTURED"
 
-PAYOUT_PENDING = "PENDING"
-PAYOUT_SUCCESS = "SUCCESS"
-PAYOUT_FAILED = "FAILED"
+
+def retry_settlement(db: Session, job_id: uuid.UUID, paypal: PayPalClient) -> Job:
+    """Retry the money steps (capture, payout, paid check) for a RELEASED or CAPTURED job.
+
+    A PAID_OUT job has nothing left to do and is returned as is, so a double click or a stale retry button
+    isn't an error. Unlike settle_after_release() this does not swallow failures: the person who clicked should
+    see them.
+    """
+    job = get_job_for_cleaner_action(db, job_id)
+    if job.status not in (JobStatus.RELEASED.value, JobStatus.CAPTURED.value, JobStatus.PAID_OUT.value):
+        raise Conflict(f"Job is {job.status}; only a RELEASED, CAPTURED or PAID_OUT job can be settled")
+    settle(db, job, paypal)
+    db.refresh(job)
+    db.expire(job, ["payout", "payment"])
+    return job
 
 
 def settle(db: Session, job: Job, paypal: PayPalClient) -> Job:
     """Do the next missing money step for the job, commit, and return the job (whatever its status)."""
-    touch_cleaner(db, job.cleaner_id)  # paying a cleaner counts as using them
+    cleaner_repo.touch(db, job.cleaner_id)  # paying a cleaner counts as using them
     db.commit()
     status = JobStatus(job.status)
     if status is JobStatus.RELEASED:
@@ -36,7 +55,7 @@ def settle(db: Session, job: Job, paypal: PayPalClient) -> Job:
             return job
         status = JobStatus.CAPTURED
     if status is JobStatus.CAPTURED:
-        payout = db.scalar(select(Payout).where(Payout.job_id == job.id))  # job_id is unique
+        payout = payment_repo.get_payout(db, job.id)
         if payout is None:
             _create_payout(db, job, paypal)
         elif payout.status == PAYOUT_PENDING:
@@ -49,7 +68,7 @@ def settle(db: Session, job: Job, paypal: PayPalClient) -> Job:
 
 
 def settle_after_release(db: Session, job: Job, paypal: PayPalClient) -> None:
-    """Best-effort settle for the routes that just released a job. A failure here must not turn the
+    """Best-effort settle for the services that just released a job. A failure here must not turn the
     decision that already committed into an error response, so it is logged and swallowed; the job stays
     RELEASED/CAPTURED and POST /settle retries. The caller returns the job as it now stands."""
     try:
@@ -63,8 +82,8 @@ def settle_after_release(db: Session, job: Job, paypal: PayPalClient) -> None:
 
 def mark_paid(db: Session, payout: Payout) -> None:
     """The payout reached the cleaner: payout SUCCESS, job CAPTURED -> PAID_OUT. Does not commit."""
-    job = db.get(Job, payout.job_id)
-    touch_cleaner(db, job.cleaner_id)
+    job = job_repo.get(db, payout.job_id)
+    cleaner_repo.touch(db, job.cleaner_id)
     transition(db, job, JobStatus.PAID_OUT, actor="paypal", event="PAYOUT_SUCCEEDED",
                payload={"payout_id": payout.id, "batch_id": payout.batch_id,
                         "item_id": payout.item_id, "amount": payout.amount})
@@ -75,9 +94,7 @@ def _audit_and_commit(db: Session, job: Job, event: str, payload: dict) -> None:
     """Write a system audit row and commit. Skips the write when the job's newest audit row is the same
     event with the same payload (ignoring PayPal's per-response debug_id), so repeated failing retries
     don't fill the log. The first row keeps its debug_id for support requests."""
-    last = db.scalar(
-        select(AuditLog).where(AuditLog.job_id == job.id).order_by(AuditLog.id.desc()).limit(1)
-    )
+    last = audit_repo.latest_for_job(db, job.id)
     if last is not None and last.event == event and _without_debug_id(last.payload) == \
             _without_debug_id(payload):
         return
@@ -91,7 +108,7 @@ def _without_debug_id(payload: dict) -> dict:
 
 def _capture(db: Session, job: Job, paypal: PayPalClient) -> bool:
     """Capture the authorization. True when the job is now CAPTURED."""
-    payment = db.scalar(select(Payment).where(Payment.job_id == job.id))
+    payment = payment_repo.get_payment(db, job.id)
     if payment is None or not payment.authorization_id:
         _audit_and_commit(db, job, "CAPTURE_ERROR", {"reason": "no authorization on record"})
         return False
@@ -135,8 +152,20 @@ def _capture(db: Session, job: Job, paypal: PayPalClient) -> bool:
     return True
 
 
+def _resolve_payee(job: Job) -> tuple[str, str] | None:
+    """(PayPal email, "cleaner" | "default") for the job's payout, or None if there is nowhere to send it.
+
+    The booked cleaner is paid. If the job has none (an old job, or the cleaner's data was deleted after 24 hours),
+    the default PAYPAL_CLEANER_EMAIL is paid instead.
+    """
+    if job.cleaner is not None:
+        return job.cleaner.paypal_email, "cleaner"
+    fallback = get_settings().paypal_cleaner_email.strip()
+    return (fallback, "default") if fallback else None
+
+
 def _create_payout(db: Session, job: Job, paypal: PayPalClient) -> None:
-    payee = resolve_payee(job)
+    payee = _resolve_payee(job)
     if payee is None:
         _audit_and_commit(db, job, "PAYOUT_ERROR",
                           {"reason": "The job has no cleaner and PAYPAL_CLEANER_EMAIL is not set"})
@@ -149,8 +178,8 @@ def _create_payout(db: Session, job: Job, paypal: PayPalClient) -> None:
                           {"http_status": exc.status_code, "debug_id": exc.debug_id})
         return
     try:
-        db.add(Payout(job_id=job.id, batch_id=batch.batch_id, amount=job.amount,
-                      status=PAYOUT_PENDING))
+        payment_repo.add_payout(db, job_id=job.id, batch_id=batch.batch_id, amount=job.amount,
+                                status=PAYOUT_PENDING)
         append_audit(db, job_id=job.id, actor="system", event="PAYOUT_CREATED",
                      # No email here: the log is append-only, so a cleaner's data could never be scrubbed from it.
                      payload={"batch_id": batch.batch_id, "payee": payee_kind,

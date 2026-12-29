@@ -3,8 +3,8 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.audit import append_audit
 from app.models import Job, JobStatus
+from app.services.audit import append_audit
 
 S = JobStatus
 

@@ -22,5 +22,5 @@ class Cleaner(Base):
     paypal_email: Mapped[str] = mapped_column(String(320))
     is_seed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    # Bumped whenever the workflow touches this cleaner (see touch_cleaner). The 24-hour expiry counts from here.
+    # Bumped whenever the workflow touches this cleaner (see repositories/cleaners.py touch()). The 24-hour expiry counts from here.
     last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

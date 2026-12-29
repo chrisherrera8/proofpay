@@ -1,73 +1,53 @@
+"""The customer's payment: open a PayPal order for a booked job, then authorize (hold) the funds."""
 import logging
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.audit import append_audit
-from app.cleaners import day_is_claimed_by_another
-from app.db import get_db
-from app.models import Job, JobStatus, Payment
-from app.paypal.client import PayPalClient, PayPalError, get_paypal_client
-from app.schemas import JobOut
-from app.state_machine import InvalidTransition, transition
+from app.models import Job, JobStatus
+from app.paypal.client import Authorization, PayPalClient, PayPalError
+from app.repositories import jobs as job_repo
+from app.repositories import payments as payment_repo
+from app.services.audit import append_audit
+from app.services.errors import Conflict, InvalidInput, NotFound, PaymentNotAuthorized, UpstreamError
+from app.services.state_machine import InvalidTransition, transition
 
 log = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/jobs/{job_id}/paypal", tags=["paypal"])
-
-
-class OrderOut(BaseModel):
-    order_id: str
-
-
-class AuthorizeIn(BaseModel):
-    order_id: str
-
 
 def _get_job(db: Session, job_id: uuid.UUID) -> Job:
-    job = db.get(Job, job_id)
+    job = job_repo.get(db, job_id)
     if job is None:
-        raise HTTPException(404, "Job not found")
+        raise NotFound("Job not found")
     return job
-
-
-def _get_payment(db: Session, job_id: uuid.UUID) -> Payment | None:
-    return db.scalar(select(Payment).where(Payment.job_id == job_id))
 
 
 def _require_cleaner_still_free(db: Session, job: Job) -> None:
     """An unpaid job stops holding its cleaner after 30 minutes, so someone else may have booked the day since.
     Check before any PayPal call so this customer is never charged for a day that is gone."""
-    if day_is_claimed_by_another(db, job):
-        raise HTTPException(409, "This cleaner was booked by someone else for that day. Please book again.")
+    if job_repo.day_is_claimed_by_another(db, job):
+        raise Conflict("This cleaner was booked by someone else for that day. Please book again.")
 
 
-@router.post("/order", response_model=OrderOut)
-def create_order(
-    job_id: uuid.UUID,
-    db: Session = Depends(get_db),
-    paypal: PayPalClient = Depends(get_paypal_client),
-) -> OrderOut:
+def create_order(db: Session, job_id: uuid.UUID, paypal: PayPalClient) -> str:
+    """The PayPal order id for the job; a repeat call returns the stored one."""
     job = _get_job(db, job_id)
     if job.status != JobStatus.BOOKED.value:
-        raise HTTPException(409, f"Job is {job.status}; an order can only be created for a BOOKED job")
+        raise Conflict(f"Job is {job.status}; an order can only be created for a BOOKED job")
 
-    existing = _get_payment(db, job.id)
+    existing = payment_repo.get_payment(db, job.id)
     if existing:
-        return OrderOut(order_id=existing.order_id)
+        return existing.order_id
     _require_cleaner_still_free(db, job)
 
     try:
         order = paypal.create_order(job_id=job.id, amount=job.amount, currency=job.currency)
     except PayPalError as exc:
-        raise HTTPException(502, f"PayPal error (debug id {exc.debug_id})") from exc
+        raise UpstreamError(f"PayPal error (debug id {exc.debug_id})") from exc
 
-    db.add(Payment(job_id=job.id, order_id=order.id, status="ORDER_CREATED"))
+    payment_repo.add_payment(db, job_id=job.id, order_id=order.id, status="ORDER_CREATED")
     append_audit(
         db,
         job_id=job.id,
@@ -81,31 +61,37 @@ def create_order(
         # A concurrent request stored an order first. PayPal-Request-Id is derived from the job,
         # so both calls got the same order; return the stored one.
         db.rollback()
-        existing = _get_payment(db, job.id)
+        existing = payment_repo.get_payment(db, job.id)
         if existing is None:
             raise
-        return OrderOut(order_id=existing.order_id)
-    return OrderOut(order_id=order.id)
+        return existing.order_id
+    return order.id
 
 
-@router.post("/authorize", response_model=JobOut)
-def authorize(
-    job_id: uuid.UUID,
-    body: AuthorizeIn,
-    db: Session = Depends(get_db),
-    paypal: PayPalClient = Depends(get_paypal_client),
-) -> Job:
+def _authorization_problem(auth: Authorization, job: Job) -> str | None:
+    """Why the authorization can't be accepted for this job, or None if the full amount is held."""
+    if auth.id is None:
+        return "PayPal returned no authorization"
+    if auth.status != "CREATED":
+        return f"Authorization status is {auth.status}"
+    if auth.amount != job.amount or auth.currency != job.currency:
+        return f"Authorized {auth.amount} {auth.currency}, expected {job.amount} {job.currency}"
+    return None
+
+
+def authorize_order(db: Session, job_id: uuid.UUID, order_id: str, paypal: PayPalClient) -> Job:
+    """BOOKED -> AUTHORIZED, once PayPal holds the job's full amount."""
     job = _get_job(db, job_id)
-    payment = _get_payment(db, job.id)
+    payment = payment_repo.get_payment(db, job.id)
     if payment is None:
-        raise HTTPException(409, "No PayPal order exists for this job")
-    if body.order_id != payment.order_id:
-        raise HTTPException(400, "order_id does not match the order for this job")
+        raise Conflict("No PayPal order exists for this job")
+    if order_id != payment.order_id:
+        raise InvalidInput("order_id does not match the order for this job")
 
     if job.status == JobStatus.AUTHORIZED.value and payment.authorization_id:
         return job  # repeat call: already done, don't call PayPal again
     if job.status != JobStatus.BOOKED.value:
-        raise HTTPException(409, f"Job is {job.status}; only a BOOKED job can be authorized")
+        raise Conflict(f"Job is {job.status}; only a BOOKED job can be authorized")
     _require_cleaner_still_free(db, job)
 
     # The PayPal call runs outside any row lock; transition() locks the job only for the write.
@@ -117,15 +103,9 @@ def authorize(
             payload={"order_id": payment.order_id, "http_status": exc.status_code, "debug_id": exc.debug_id},
         )
         db.commit()
-        raise HTTPException(502, f"PayPal error (debug id {exc.debug_id})") from exc
+        raise UpstreamError(f"PayPal error (debug id {exc.debug_id})") from exc
 
-    problem = None
-    if auth.id is None:
-        problem = "PayPal returned no authorization"
-    elif auth.status != "CREATED":
-        problem = f"Authorization status is {auth.status}"
-    elif auth.amount != job.amount or auth.currency != job.currency:
-        problem = f"Authorized {auth.amount} {auth.currency}, expected {job.amount} {job.currency}"
+    problem = _authorization_problem(auth, job)
     if problem:
         append_audit(
             db, job_id=job.id, actor="system", event="PAYPAL_AUTHORIZE_REJECTED",
@@ -135,7 +115,7 @@ def authorize(
             },
         )
         db.commit()
-        raise HTTPException(402, problem)
+        raise PaymentNotAuthorized(problem)
 
     try:
         transition(

@@ -7,11 +7,11 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Literal
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Approval, Job, JobStatus, Mandate, Verification
-from app.state_machine import transition
+from app.models import Job, JobStatus
+from app.repositories import decisions as decision_repo
+from app.services.state_machine import transition
 
 Outcome = Literal["auto_release", "needs_approval", "reject"]
 
@@ -100,7 +100,7 @@ def get_mandate(db: Session) -> MandateRules:
 
     A NULL column in the row falls back to that column's default.
     """
-    row = db.scalar(select(Mandate).order_by(Mandate.id.desc()).limit(1))
+    row = decision_repo.latest_mandate(db)
     if row is None:
         return DEFAULT_RULES
     return MandateRules(
@@ -127,9 +127,7 @@ def decide(db: Session, job: Job) -> Decision:
     Writes the POLICY_DECIDED audit row (through transition()) and, for needs_approval, a PENDING
     approval, all in the caller's transaction. Does not commit.
     """
-    verification = db.scalar(
-        select(Verification).where(Verification.job_id == job.id).order_by(Verification.id.desc()).limit(1)
-    )
+    verification = decision_repo.latest_verification(db, job.id)
     if verification is None:
         raise ValueError(f"Job {job.id} has no verification to decide on")
     rules = get_mandate(db)
@@ -142,6 +140,5 @@ def decide(db: Session, job: Job) -> Decision:
                  "verification_id": verification.id},
     )
     if decision.outcome == "needs_approval":
-        db.add(Approval(job_id=job.id, status="PENDING", reason="; ".join(decision.reasons)[:1000]))
-        db.flush()
+        decision_repo.add_pending_approval(db, job_id=job.id, reason="; ".join(decision.reasons)[:1000])
     return decision

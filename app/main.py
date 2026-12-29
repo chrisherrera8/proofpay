@@ -1,16 +1,14 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
 
-from app.api import approvals, cleaner, cleaners, jobs, maintenance, paypal, webhooks
-from app.cleaners import ensure_default_cleaner
+from app.api import approvals, cleaners, jobs, maintenance, payments, photos, verification, webhooks
+from app.api.errors import register_error_handlers
 from app.config import get_settings
 from app.db import SessionLocal
-from app.state_machine import InvalidTransition
-from app.vision import VisionError
+from app.services.cleaners import ensure_default_cleaner
 
 log = logging.getLogger(__name__)
 
@@ -34,23 +32,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(jobs.router)
-app.include_router(paypal.router)
-app.include_router(cleaner.router)
+app.include_router(payments.router)
+app.include_router(photos.router)
+app.include_router(verification.router)
 app.include_router(cleaners.router)
 app.include_router(maintenance.router)
 app.include_router(approvals.router)
 app.include_router(webhooks.router)
-
-
-@app.exception_handler(InvalidTransition)
-def _invalid_transition(_: Request, exc: InvalidTransition) -> JSONResponse:
-    return JSONResponse(status_code=409, content={"detail": str(exc)})
-
-
-@app.exception_handler(VisionError)
-def _vision_error(_: Request, exc: VisionError) -> JSONResponse:
-    # Raised when the provider can't even be built (e.g. no API key); runtime failures are handled in the route.
-    return JSONResponse(status_code=503, content={"detail": f"Vision check unavailable: {exc}"})
+register_error_handlers(app)
 
 
 @app.get("/healthz")

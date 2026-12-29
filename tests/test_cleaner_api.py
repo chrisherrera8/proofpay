@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.audit import verify_chain
+from app.services.audit import verify_chain
 from app.config import get_settings
 from app.db import get_db
 from app.main import app
@@ -442,12 +442,12 @@ def test_verify_retry_also_applies_the_policy(client, db, make_job, vision):
 
 
 def test_decide_failure_leaves_job_verified(client, db, make_job, monkeypatch):
-    import app.api.cleaner as cleaner
+    import app.services.verification as verification
 
     def boom(db, job):
         raise RuntimeError("engine down")
 
-    monkeypatch.setattr(cleaner, "decide", boom)
+    monkeypatch.setattr(verification, "decide", boom)
     job = _ready(client, make_job, db)
     with pytest.raises(RuntimeError):
         client.post(f"/api/jobs/{job.id}/submit")
@@ -593,12 +593,10 @@ def test_capture_failure_still_returns_the_released_job_and_settle_retries(clien
 
 
 def test_db_failure_during_settle_does_not_break_the_decision(client, db, make_job, monkeypatch):
-    import app.api.cleaner as cleaner
-
     def boom(db, job, paypal):
         raise RuntimeError("db down")
 
-    monkeypatch.setattr("app.settlement.settle", boom)
+    monkeypatch.setattr("app.services.settlement.settle", boom)
     job = _ready(client, make_job, db)
     r = client.post(f"/api/jobs/{job.id}/submit")
     assert r.status_code == 200
@@ -614,7 +612,7 @@ def test_manual_settle_does_not_swallow_errors(client, db, make_job, monkeypatch
     def boom(db, job, paypal):
         raise RuntimeError("db down")
 
-    monkeypatch.setattr("app.api.cleaner.settle", boom)
+    monkeypatch.setattr("app.services.settlement.settle", boom)
     with pytest.raises(RuntimeError):
         client.post(f"/api/jobs/{job.id}/settle")
 
