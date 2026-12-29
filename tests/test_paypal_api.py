@@ -1,14 +1,18 @@
+import threading
+from datetime import datetime, timezone
 from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.services.audit import verify_chain
-from app.db import get_db
+from app.db import SessionLocal, engine, get_db
 from app.main import app
-from app.models import AuditLog, Payment
+from app.models import AuditLog, Job, Payment
 from app.paypal.client import Authorization, PayPalError, get_paypal_client
+from app.services.payments import create_order
+from tests.conftest import TABLES
 from tests.fakes import FakePayPal
 
 
@@ -67,6 +71,51 @@ def test_create_order_paypal_error(client, db, make_job, paypal):
     r = client.post(f"/api/jobs/{job.id}/paypal/order")
     assert r.status_code == 502
     assert db.scalars(select(Payment)).all() == []
+
+
+def test_two_simultaneous_orders_for_one_job_return_the_same_order():
+    """Real committed transactions on two threads. The barrier inside the PayPal call makes both requests get an
+    order before either stores it, so the loser hits the unique job_id and must return the winner's order."""
+    barrier = threading.Barrier(2, timeout=10)
+
+    class RacingPayPal(FakePayPal):
+        def create_order(self, **kwargs):
+            order = super().create_order(**kwargs)
+            barrier.wait()
+            return order
+
+    paypal = RacingPayPal()
+    order_ids, errors = [], []
+    try:
+        with SessionLocal() as s:
+            job = Job(status="BOOKED", customer_name="C", customer_email="c@example.com", address="1 Test St",
+                      service_type="basic", scheduled_at=datetime(2026, 11, 10, 9, 0, tzinfo=timezone.utc),
+                      amount=Decimal("10.00"), currency="USD")
+            s.add(job)
+            s.commit()
+
+        def run():
+            try:
+                with SessionLocal() as s:
+                    order_ids.append(create_order(s, job.id, paypal))
+            except Exception as exc:  # surfaced below so a thread failure fails the test
+                errors.append(exc)
+
+        threads = [threading.Thread(target=run) for _ in range(2)]
+        [t.start() for t in threads]
+        [t.join(20) for t in threads]
+
+        assert errors == []
+        assert order_ids == ["ORDER1", "ORDER1"]
+        assert len(paypal.order_calls) == 2  # both really raced past PayPal
+        with SessionLocal() as s:
+            assert len(s.scalars(select(Payment)).all()) == 1
+            assert events(s) == ["PAYPAL_ORDER_CREATED"]
+            assert verify_chain(s) is None
+    finally:
+        with engine.begin() as conn:  # TRUNCATE skips the append-only row trigger, like conftest does
+            assert conn.execute(text("SELECT current_schema()")).scalar() == "test"
+            conn.execute(text(f"TRUNCATE {TABLES} RESTART IDENTITY CASCADE"))
 
 
 # --- authorize ---

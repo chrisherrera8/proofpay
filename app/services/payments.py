@@ -47,15 +47,16 @@ def create_order(db: Session, job_id: uuid.UUID, paypal: PayPalClient) -> str:
     except PayPalError as exc:
         raise UpstreamError(f"PayPal error (debug id {exc.debug_id})") from exc
 
-    payment_repo.add_payment(db, job_id=job.id, order_id=order.id, status="ORDER_CREATED")
-    append_audit(
-        db,
-        job_id=job.id,
-        actor="system",
-        event="PAYPAL_ORDER_CREATED",
-        payload={"order_id": order.id, "amount": job.amount, "currency": job.currency},
-    )
     try:
+        payment_repo.add_payment(db, job_id=job.id, order_id=order.id, status="ORDER_CREATED")
+        # Inside the try: append_audit() flushes the payment, so a duplicate already fails here, not at commit.
+        append_audit(
+            db,
+            job_id=job.id,
+            actor="system",
+            event="PAYPAL_ORDER_CREATED",
+            payload={"order_id": order.id, "amount": job.amount, "currency": job.currency},
+        )
         db.commit()
     except IntegrityError:
         # A concurrent request stored an order first. PayPal-Request-Id is derived from the job,
